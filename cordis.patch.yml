@@ -1,0 +1,67 @@
+# dsh-gemini-cache-guard bundle patch.
+# Installing via `dsh plugin --profile <name> add github:Maither13/dsh-gemini-cache-guard`
+# appends this bundle automatically without manual cordis.patch.yml edits.
+- insert:
+    - id: gemini-cache-guard
+      name: dsh-gemini-cache-guard
+      config:
+        # Hosts to observe. ["*"] matches both official generativelanguage.googleapis.com
+        # and any custom Gemini reverse proxy/relay as long as endpoint suffix matches.
+        hosts:
+          - "*"
+        # Gemini GenerateContent endpoint suffixes.
+        endpoints:
+          - ":generateContent"
+          - ":streamGenerateContent"
+        # Optional relay URL prefixes to unwrap before matching (e.g. billion-context).
+        relayUnwrap:
+          - "/bili/"
+        # Minimum cached prefix tokens for implicit caching (4096 for Gemini 3.x/4, 2048 for Gemini 2.5).
+        minCacheTokens: 4096
+        # Official Gemini ~2,050-token uncached tail window tolerance for incremental multi-turn chats.
+        tailAllowanceTokens: 2200
+        # Trigger PARTIAL_DROP alert if cached prefix regresses by more than this token count.
+        dropAlertThresholdTokens: 512
+        # Emit host error/warn logs and UI alert flags when cache misses or drops unexpectedly.
+        alertOnMiss: true
+        alertOnPartialDrop: true
+        # Persist diagnostic miss/drop JSONL & AI-handoff prompts under $DSH_HOME/plugins-data/dsh-gemini-cache-guard/
+        persistAlerts: true
+        # Maximum recent telemetry records kept in memory.
+        maxHistoryEntries: 80
+        # Include short sanitized 80-char text previews when pinpointing differing content turns.
+        includeContentPreviews: true
+        # Safe, low/zero-side-effect fragmentation guardrails (all off by default = 100% byte-for-byte pass-through):
+        guardrails:
+          # Opt-in: sort safetySettings deterministically by category (only rewrites when unsorted; 0 semantic side effect).
+          stabilizeSafetyOrder: false
+          # Opt-in: sort functionDeclarations deterministically by tool name (prevents async registration order drift).
+          stabilizeToolOrder: false
+          # Opt-in: canonicalize object key ordering inside generationConfig / toolConfig.
+          canonicalizeConfigKeys: false
+        # Optional pricing per 1M tokens in USD (defaults to Gemini 3.8 Flash 2026 rates).
+        pricing:
+          uncachedInputPer1M: 0.75
+          cachedInputPer1M: 0.075
+          outputPer1M: 3.75
+        # Zero-token direct QQ alerts via OneBot HTTP (never writes to Aurabot chat logs/memory).
+        qqAlert:
+          enabled: true
+          autoDetectAurabot: true
+          respectDryRun: true
+          notifyOn: "spike_or_consecutive"
+          consecutiveMisses: 2
+          singleMissWasteUsd: 0.02
+          largePromptTokens: 25000
+          cooldownSeconds: 120
+          ownerQQ: ""
+          onebotHttpUrl: ""
+          onebotHttpToken: ""
+        # Emergency circuit breaker (off by default): blocks next request when consecutive misses spike at high token counts.
+        circuitBreaker:
+          enabled: false
+          consecutiveMisses: 3
+          minPromptTokens: 25000
+          maxSingleWasteUsd: 0.10
+          autoResetMinutes: 0
+        log: true

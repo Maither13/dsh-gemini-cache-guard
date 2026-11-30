@@ -1,0 +1,62 @@
+{
+  "name": "dsh-gemini-cache-guard",
+  "version": "0.2.0",
+  "description": "Real-time Gemini implicit prompt-cache monitor, miss/fragmentation root-cause attribution, zero-token direct QQ alert & optional circuit breaker, and 1-click AI handoff report for DeepSeek Harness (DSH) + Aurabot.",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "gemini",
+    "prompt-caching",
+    "implicit-caching",
+    "diagnostics",
+    "aurabot"
+  ],
+  "engines": {
+    "dsh": ">=0.2.2-rc.1 <0.3.0-0"
+  },
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./analyzer": "./lib/analyzer.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "lib",
+    "locale/*.json",
+    "docs",
+    "cordis.patch.yml",
+    "icon.svg",
+    "LICENSE",
+    "README.md",
+    "README.zh-CN.md",
+    "CHANGELOG.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale"
+      ]
+    }
+  },
+  "scripts": {
+    "test": "node --test test/analyzer.test.mjs test/fetch-wrapper.test.mjs test/config-panel.test.mjs test/client-smoke.test.mjs test/qq-breaker.test.mjs test/multi-qq-group.test.mjs"
+  },
+  "license": "MIT",
+  "author": "Maither13",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Maither13/dsh-gemini-cache-guard.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Maither13/dsh-gemini-cache-guard/issues"
+  },
+  "homepage": "https://github.com/Maither13/dsh-gemini-cache-guard#readme"
+}
