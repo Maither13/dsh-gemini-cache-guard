@@ -15,6 +15,7 @@ import {
   buildPanelManifest,
   createPanelMethods,
 } from '../lib/panel-core.js';
+import { dshInstallCandidates } from '../lib/panel-service.js';
 
 test('normalizeConfig validates defaults and rejects invalid thresholds/hosts', () => {
   const def = normalizeConfig();
@@ -119,4 +120,21 @@ test('panel-core descriptors and RPC methods update live config cleanly', async 
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('dshInstallCandidates discovers both DSH CLI and DSH Desktop runtime roots without truncating package names', () => {
+  const cliRoots = dshInstallCandidates(
+    ['node', 'C:\\app\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js'],
+    {},
+  );
+  assert.ok(cliRoots.some((r) => r.endsWith('@deepseek-ai\\dsh') || r.endsWith('@deepseek-ai/dsh')));
+  assert.ok(cliRoots.some((r) => r === 'C:\\app'));
+
+  const desktopRoots = dshInstallCandidates(
+    ['electron.exe', 'C:\\DSH\\runtime\\node_modules\\@deepseek-ai\\dsh-desktop-host\\lib\\index.js', 'C:\\DSH\\runtime'],
+    {},
+  );
+  assert.ok(desktopRoots.some((r) => r.endsWith('dsh-desktop-host')));
+  assert.ok(desktopRoots.some((r) => r === 'C:\\DSH\\runtime'));
+  assert.ok(!desktopRoots.some((r) => /@deepseek-ai[\\/]dsh$/.test(r)));
 });
