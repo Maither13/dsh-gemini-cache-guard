@@ -12,6 +12,8 @@
   "refresh": "刷新",
   "clearHistory": "清空记录",
   "resetBreaker": "解除熔断",
+  "resetStreamBreaker": "仅解除此会话",
+  "resetAllBreakers": "全部解除",
   "testQqAlert": "发一条 QQ 测试告警",
   "copyAiPrompt": "复制给 AI 修复报告",
   "copiedAiPrompt": "已复制归因报告，可直接粘贴给 AI 排查！",

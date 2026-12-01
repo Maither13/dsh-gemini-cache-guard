@@ -5,6 +5,7 @@ import {
   CacheGuardEngine,
   applyGuardrails,
   buildAiHandoffPrompt,
+  resolveEffectiveMinCacheTokens,
 } from '../lib/analyzer.js';
 
 function makeBody({ sys = 'System Persona '.repeat(200), tools = 47, contents = [], genCfg = { maxOutputTokens: 65536, thinkingConfig: { includeThoughts: true, thinkingLevel: 'LOW' } }, safety }) {
@@ -216,4 +217,40 @@ test('applyGuardrails is zero-touch when already canonical and sorts only when d
   assert.ok(sortedRes.applied.includes('canonicalizeConfigKeys'));
   assert.equal(sortedRes.body.safetySettings[0].category, 'HARM_CATEGORY_DANGEROUS_CONTENT');
   assert.equal(sortedRes.body.tools[0].functionDeclarations[0].name, 'host_tool_33');
+});
+
+test('mid-turn diff snippet pinpoints exact change offset past 80 chars, adapts gemini-2.5 floor, and clears dshEvents', () => {
+  assert.equal(resolveEffectiveMinCacheTokens('gemini-2.5-flash', DEFAULT_CONFIG), 2048);
+  assert.equal(resolveEffectiveMinCacheTokens('gemini-3.8-flash', DEFAULT_CONFIG), 4096);
+  assert.equal(resolveEffectiveMinCacheTokens('gemini-2.5-pro', { ...DEFAULT_CONFIG, minCacheTokens: 1500 }), 1500);
+
+  const engine = new CacheGuardEngine(normalizeConfig(DEFAULT_CONFIG));
+  const sharedHead = 'runtime-context-header '.repeat(8); // ~184 chars identical head
+  const c1 = [
+    { role: 'user', parts: [{ text: 'seed 0' }] },
+    { role: 'user', parts: [{ text: `${sharedHead}cwd=old-dir` }] },
+    { role: 'user', parts: [{ text: 'turn 1' }] },
+  ];
+  runTurn(engine, makeBody({ contents: c1 }), { promptTokenCount: 12000, cachedContentTokenCount: 9500, candidatesTokenCount: 20 });
+
+  engine.recordDshEvent({ type: 'compaction/prune', data: {} });
+  assert.equal(engine.dshEvents.length, 1);
+
+  const c2 = [
+    c1[0],
+    { role: 'user', parts: [{ text: `${sharedHead}cwd=new-dir` }] },
+    c1[2],
+    { role: 'user', parts: [{ text: 'turn 2' }] },
+  ];
+  const miss = runTurn(engine, makeBody({ contents: c2 }), { promptTokenCount: 12100, cachedContentTokenCount: 0, candidatesTokenCount: 20 });
+  const detail = miss.record.attribution.diff.differingTurnDetail;
+  assert.equal(detail.index, 1);
+  assert.ok(detail.diffOffset >= sharedHead.length, `expected diffOffset >= ${sharedHead.length}, got ${detail.diffOffset}`);
+  assert.ok(detail.prevPreview.includes('old-dir'));
+  assert.ok(detail.currPreview.includes('new-dir'));
+  assert.ok(miss.record.aiHandoffPrompt.includes(`offset ~${detail.diffOffset}`));
+
+  engine.clearHistory();
+  assert.equal(engine.dshEvents.length, 0);
+  assert.equal(engine.history.length, 0);
 });

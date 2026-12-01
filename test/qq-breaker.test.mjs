@@ -75,6 +75,7 @@ test('resolveQqTarget auto-discovers Aurabot ownerQQ and SnowLuma OneBot HTTP en
 
     const sentConsecutive = await notifier.maybeNotify({
       record: {
+        streamId: 'stream-group',
         classification: 'MISS',
         hitRatePct: 0,
         model: 'gemini-3.8-flash',
@@ -83,7 +84,7 @@ test('resolveQqTarget auto-discovers Aurabot ownerQQ and SnowLuma OneBot HTTP en
         attribution: { reasons: ['TOOLS_CHANGED'], hints: ['tools dropped'] },
       },
       snapshot: { stats: { totalWastedUsd: 0.025 } },
-      stream: { consecutiveMisses: 2 },
+      stream: { id: 'stream-group', consecutiveMisses: 2 },
       breakerTripped: false,
     });
     assert.equal(sentConsecutive.sent, true);
@@ -94,9 +95,10 @@ test('resolveQqTarget auto-discovers Aurabot ownerQQ and SnowLuma OneBot HTTP en
     assert.equal(body.user_id, 10000001);
     assert.ok(body.message[0].data.text.includes('TOOLS_CHANGED'));
 
-    // Second alert within cooldownSeconds should be suppressed unless breakerTripped
+    // Second alert on the SAME stream within cooldownSeconds should be suppressed
     const cooledDown = await notifier.maybeNotify({
       record: {
+        streamId: 'stream-group',
         classification: 'MISS',
         hitRatePct: 0,
         model: 'gemini-3.8-flash',
@@ -105,11 +107,30 @@ test('resolveQqTarget auto-discovers Aurabot ownerQQ and SnowLuma OneBot HTTP en
         attribution: { reasons: ['TOOLS_CHANGED'], hints: [] },
       },
       snapshot: { stats: { totalWastedUsd: 0.046 } },
-      stream: { consecutiveMisses: 3 },
+      stream: { id: 'stream-group', consecutiveMisses: 3 },
       breakerTripped: false,
     });
     assert.equal(cooledDown.sent, false);
     assert.equal(cooledDown.reason, 'cooldown');
+
+    // Alert on a DIFFERENT stream (e.g. private chat) must NOT be silenced by stream-group cooldown
+    const otherStream = await notifier.maybeNotify({
+      record: {
+        streamId: 'stream-private',
+        chatAnchor: 'private:10000001',
+        classification: 'MISS',
+        hitRatePct: 0,
+        model: 'gemini-3.8-flash',
+        usage: { promptTokens: 29000, cachedTokens: 0, uncachedTokens: 29000 },
+        cost: { wastedUsd: 0.02 },
+        attribution: { reasons: ['HISTORY_REWRITTEN'], hints: [] },
+      },
+      snapshot: { stats: { totalWastedUsd: 0.066 } },
+      stream: { id: 'stream-private', consecutiveMisses: 2 },
+      breakerTripped: false,
+    });
+    assert.equal(otherStream.sent, true);
+    assert.equal(sentRequests.length, 2);
   } finally {
     await rm(tempRoot, { recursive: true, force: true });
   }
@@ -216,6 +237,62 @@ test('circuitBreaker trips on consecutive high-token misses, blocks next request
     assert.equal(geminiApiCalls, 5);
 
     dispose();
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevHome === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = prevHome;
+    await rm(tempHome, { recursive: true, force: true });
+  }
+});
+
+test('apply() persists cumulative stats across restarts and reset-breaker supports targeted streamId', async () => {
+  const prevHome = process.env.DSH_HOME;
+  const prevFetch = globalThis.fetch;
+  const tempHome = await mkdtemp(join(tmpdir(), 'dsh-gcg-persist-'));
+  process.env.DSH_HOME = tempHome;
+
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    modelVersion: 'gemini-3.8-flash',
+    usageMetadata: { promptTokenCount: 28000, cachedContentTokenCount: 25000, candidatesTokenCount: 20 },
+  }), { status: 200, headers: { 'content-type': 'application/json' } });
+
+  let snapHandler = null;
+  const makeCtx = () => ({
+    logger: { info: () => {}, warn: () => {}, error: () => {} },
+    effect: (fn) => fn(),
+    inject: (deps, cb) => {
+      if (deps.includes('webServer')) {
+        cb({
+          connection: { requestRejection: () => undefined },
+          webServer: {
+            register: (s) => {
+              if (s.path.endsWith('/snapshot')) snapHandler = s.handler;
+              return () => {};
+            },
+          },
+        });
+      }
+      return { dispose: () => {} };
+    },
+  });
+
+  try {
+    const dispose1 = apply(makeCtx(), { log: false, qqAlert: { enabled: false } });
+    await globalThis.fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent', {
+      method: 'POST',
+      body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'turn 1' }] }] }),
+    });
+    await new Promise((r) => setTimeout(r, 80));
+    dispose1();
+
+    // Re-apply in fresh instance under same DSH_HOME -> stats.json must restore!
+    const dispose2 = apply(makeCtx(), { log: false, qqAlert: { enabled: false } });
+    let snapJson = '';
+    await snapHandler({ method: 'GET', headers: {} }, { writeHead: () => {}, end: (b) => { snapJson = b; } });
+    const stats = JSON.parse(snapJson).snapshot.stats;
+    assert.equal(stats.hits, 1);
+    assert.equal(stats.totalCachedTokens, 25000);
+    dispose2();
   } finally {
     globalThis.fetch = prevFetch;
     if (prevHome === undefined) delete process.env.DSH_HOME;

@@ -212,3 +212,50 @@ test('apply(ctx) registers fetch, persists alerts.jsonl on MISS, exposes webServ
     await rm(tempHome, { recursive: true, force: true });
   }
 });
+
+test('apply() warns cleanly when loaded outside dsh-gemini-parameter geminiSafetyFetch', async () => {
+  const prevHome = process.env.DSH_HOME;
+  const prevFetch = globalThis.fetch;
+  const tempHome = await mkdtemp(join(tmpdir(), 'dsh-gcg-param-order-'));
+  process.env.DSH_HOME = tempHome;
+
+  const warnings = [];
+  function geminiSafetyFetch() {
+    return Promise.resolve(new Response('{}', { status: 200 }));
+  }
+  globalThis.fetch = geminiSafetyFetch;
+
+  let snapHandler = null;
+  const mockCtx = {
+    logger: { info: () => {}, warn: (m) => warnings.push(m), error: () => {} },
+    effect: (fn) => fn(),
+    inject: (deps, cb) => {
+      if (deps.includes('webServer')) {
+        cb({
+          connection: { requestRejection: () => undefined },
+          webServer: {
+            register: (s) => {
+              if (s.path.endsWith('/snapshot')) snapHandler = s.handler;
+              return () => {};
+            },
+          },
+        });
+      }
+      return { dispose: () => {} };
+    },
+  };
+
+  try {
+    const dispose = apply(mockCtx, { log: false, qqAlert: { enabled: false } });
+    assert.ok(warnings.some((w) => w.includes('dsh-gemini-parameter')));
+    let snapJson = '';
+    await snapHandler({ method: 'GET', headers: {} }, { writeHead: () => {}, end: (b) => { snapJson = b; } });
+    assert.equal(JSON.parse(snapJson).snapshot.diagnostics.parameterOrderWarning, true);
+    dispose();
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevHome === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = prevHome;
+    await rm(tempHome, { recursive: true, force: true });
+  }
+});

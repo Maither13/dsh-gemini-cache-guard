@@ -147,6 +147,7 @@ test('group chat detects applyGroupGate owner/guest flips, alerts owner QQ namin
   };
 
   let snapRef = null;
+  let resetRef = null;
   const mockCtx = {
     logger: { info: () => {}, warn: () => {}, error: () => {} },
     effect: (fn) => fn(),
@@ -157,6 +158,7 @@ test('group chat detects applyGroupGate owner/guest flips, alerts owner QQ namin
           webServer: {
             register: (s) => {
               if (s.path.endsWith('/snapshot')) snapRef = s.handler;
+              if (s.path.endsWith('/reset-breaker')) resetRef = s.handler;
               return () => {};
             },
           },
@@ -235,6 +237,16 @@ test('group chat detects applyGroupGate owner/guest flips, alerts owner QQ namin
     const groupAlert = parsed.snapshot.recentAlerts.find((a) => a.chatAnchor === 'group:测试吹水群');
     assert.ok(groupAlert);
     assert.ok(groupAlert.hints.some((h) => h.includes('applyGroupGate')));
+
+    // Per-stream reset via reset-breaker { streamId } unblocks group stream cleanly
+    assert.equal(parsed.snapshot.breakerState.trippedStreams.length, 1);
+    let resetBody = '';
+    await resetRef(
+      { method: 'POST', body: { streamId: groupAlert.streamId } },
+      { writeHead: () => {}, end: (b) => { resetBody = b; } },
+    );
+    assert.equal(JSON.parse(resetBody).snapshot.breakerState.tripped, false);
+    await post({ systemInstruction: SOCIAL_SYS, tools: GROUP_GUEST_TOOLS, contents: g5Next });
 
     dispose();
   } finally {

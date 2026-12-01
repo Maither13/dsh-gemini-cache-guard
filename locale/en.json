@@ -12,6 +12,8 @@
   "refresh": "Refresh",
   "clearHistory": "Clear",
   "resetBreaker": "Reset Breaker",
+  "resetStreamBreaker": "Reset Stream",
+  "resetAllBreakers": "Reset All",
   "testQqAlert": "Send Test QQ Alert",
   "copyAiPrompt": "Copy AI Repair Report",
   "copiedAiPrompt": "Copied attribution report for AI!",

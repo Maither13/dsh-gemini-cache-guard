@@ -102,6 +102,13 @@ test('panel-core descriptors and RPC methods update live config cleanly', async 
     assert.equal(saved.needsRestart, false);
     assert.equal(active.minCacheTokens, 2048);
 
+    // Partial save (omitting maxHistoryEntries) must preserve active custom values
+    active = normalizeConfig({ ...active, maxHistoryEntries: 250 });
+    const partialSaved = await methods.saveConfig({ tailAllowanceTokens: 2400 });
+    assert.equal(partialSaved.applied.tailAllowanceTokens, 2400);
+    assert.equal(partialSaved.applied.maxHistoryEntries, 250);
+    assert.equal(partialSaved.applied.minCacheTokens, 2048);
+
     await methods.clearHistory();
     assert.equal(cleared, true);
 
