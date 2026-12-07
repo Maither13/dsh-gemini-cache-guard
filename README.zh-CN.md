@@ -14,10 +14,10 @@
    - 直接显示在 DSH 左下角侧边栏底部（与余额插件并排）：健康命中显示绿色 `缓存 81%`，短请求/预热期显示 `缓存 预热`，一旦归零失效或大幅缩水立刻变红闪烁 `缓存失效!` 并弹出桌面级告警横幅。
    - 底层基于 `response.clone()` 旁路解析 SSE `usageMetadata.cachedContentTokenCount`，**零首字延迟损耗**。
 2. **只做真归因，不搞盲目误报**
-   - **多链路自动分桶隔离**：把 `session-title-llm` 等 `< 4096` tokens 的短辅助请求与主 RP 长对话完全隔离，不会因为中途生成标题而误报主对话丢缓存。
+   - **多链路与内部子请求隔离**：把 `session-title-llm` 等 `< 4096` tokens 的短辅助请求与主对话隔离，并自动跳过 DSH `compaction/start`～`compaction/end` 窗口及 `You are now acting as a compaction engine` 内部摘要子请求（同时继续正常监控压缩后携带 `checkpoint` 前言的主对话轮次），彻底避免压缩摘要串台误报。
    - **原生 ~2,050 token 尾部规则识别**：Google 官方对 Gemini 3.x / 4 多轮对话在每次新增不足 ~2,050 tokens 时会正常重算上一轮最后 ~2,050 tokens 的尾巴。插件内置 `tailAllowanceTokens`（默认 `2200`）与生效门槛判断，不会把这种正常滚动机制误报成“碎缓存”。
-   - **段落级 SHA-256 精确对比**：发生 `MISS` 或 `PARTIAL_DROP` 时，精确对比 `systemInstruction`、`tools`（列出具体新增/移除/修改的工具名）、`safetySettings`、`generationConfig`（含 `thinkingConfig`）、`serviceTier`、`cachedContent` 以及逐条 `contents[0..k]`。
-   - **联动 DSH 会话事件**：捕捉 `request/header`、`compaction/*`、`system/message` 等事件辅助归因，并在日志和 `~/.dsh/plugins-data/dsh-gemini-cache-guard/alerts.jsonl` 中持久化记录。
+   - **段落级 SHA-256 + 轻量 Diff + 多模态负载指标**：发生 `MISS` 或 `PARTIAL_DROP` 时，精确对比 `systemInstruction`（附带首处分叉前后约 40 字符片段）、`tools`（列出具体新增/移除/修改的工具名）、`safetySettings`、`generationConfig`（含 `thinkingConfig`）、`serviceTier`、`cachedContent`、`contents[0..k]`，并同步统计**请求体大小（MiB）与图片张数及增减变化**，帮助一眼识别 20 MiB 踢图或大体积请求引起的上游换机。
+   - **联动 DSH 会话与压缩事件**：按 `sessionId` 捕捉 `request/header`、`compaction/start`、`compaction/end`（含失败回滚 `error`）、`compaction/prune`、`system/message` 等事件辅助归因，并在日志和 `~/.dsh/plugins-data/dsh-gemini-cache-guard/alerts.jsonl` 中持久化记录。
 3. **一键“复制给 AI 修复报告”（`shell.overlay` & 插件详情页）**
    - 点击左下角状态胶囊即可打开悬浮诊断抽屉，或进入 **插件 -> dsh-gemini-cache-guard** 查看完整配置与日志。
    - 每条告警都带有一键 **「复制给 AI 修复报告」** 按钮：包含精确 token 账单、各段 diff 表、推断出的 DSH/Aurabot 模块根因（如 `purpose` 收起工具、群聊工具闸 `applyGroupGate`、`tool-result-pruner` 原位替换、或上游/中转站过期等），直接复制粘贴给 AI 即可开始定向修复。
@@ -70,7 +70,7 @@ dsh plugin --profile web add file:<你的本地仓库路径>
 
 ## 与其他插件共存说明
 
-- **`dsh-gemini-parameter`**：可任意先后顺序共存。如果你希望本插件连 `dsh-gemini-parameter` 注入后的最终 `safetySettings` / `officialParams` 也一并纳入前置哈希监控，可在 profile `package.json` 的 `dsh.profile.bundles` 中把 `dsh-gemini-cache-guard` 放在 `dsh-gemini-parameter` 之前；反之放在后面也完全不影响 `systemInstruction`、`tools`、`contents` 归因与 `usageMetadata` 监测。
+- **`dsh-gemini-parameter`**：可完全自由共存，无需调整 `dsh.profile.bundles` 顺序（DSH 会并发挂载同级插件；默认常量 `safetySettings` / `officialParams` 注入不会引起前缀变化，也不会产生误导告警）。
 - **`billion-context` 等路径改写代理**：已默认启用 `relayUnwrap: ["/bili/"]`，自动解包后再匹配 Gemini 端点。
 - **自定义中转站 / 反代 API**：默认 `hosts: ["*"]`，只要请求方法是 `POST` 且路径以 `:generateContent` 或 `:streamGenerateContent` 结尾，无论官方向口还是自建中转站都能开箱即用。
 

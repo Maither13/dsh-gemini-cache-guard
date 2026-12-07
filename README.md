@@ -12,9 +12,9 @@ Designed specifically for **DSH + `dsh-gemini-parameter` + `dsh-aurabot-qq`** (a
    - Displays live cache status next to your sidebar footer (`Cache 81%`, `Warming`, or pulsing red `MISS!` / `DROP!`).
    - Streams SSE updates (`usageMetadata.cachedContentTokenCount`) with zero buffering latency (`response.clone()`).
 2. **Automatic Miss / Drop Errors + Exact Root-Cause Attribution**
-   - Separates auxiliary short calls (like `session-title-llm` under `minCacheTokens`) from main conversation streams via prefix-lineage matching.
+   - Separates auxiliary short calls (like `session-title-llm` under `minCacheTokens`) from main conversation streams via prefix-lineage matching, and automatically filters DSH `compaction/start`..`compaction/end` / `compaction engine` summarization sub-requests while preserving monitoring for post-compaction `checkpoint` turns.
    - Respects Google's documented `~2,050`-token uncached incremental tail window (`tailAllowanceTokens`) so healthy multi-turn conversations do not trigger false alarms.
-   - When a genuine `MISS` or `PARTIAL_DROP` happens, compares segment SHA-256 hashes across `systemInstruction`, `tools` (including exact added/removed/modified tool names), `safetySettings`, `generationConfig` / `thinkingConfig`, `serviceTier`, `cachedContent`, and `contents[0..k]`.
+   - When a genuine `MISS` or `PARTIAL_DROP` happens, compares segment SHA-256 hashes across `systemInstruction` (with a lightweight ~40-char divergence diff snippet), `tools` (including exact added/removed/modified tool names), `safetySettings`, `generationConfig` / `thinkingConfig`, `serviceTier`, `cachedContent`, and `contents[0..k]`, alongside multimodal payload size (`MiB`) / image count deltas and session-scoped `compaction/end` error rollback correlation.
    - Emits high-visibility host error logs and persists JSONL alerts + copy-ready diagnostic reports to `~/.dsh/plugins-data/dsh-gemini-cache-guard/alerts.jsonl`.
 3. **1-Click "Copy AI Repair Report" (`shell.overlay` & `plugins.bundle.config`)**
    - Click the sidebar pill to open the diagnostic drawer over any screen.

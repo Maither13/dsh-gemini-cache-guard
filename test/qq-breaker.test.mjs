@@ -81,7 +81,8 @@ test('resolveQqTarget auto-discovers Aurabot ownerQQ and SnowLuma OneBot HTTP en
         model: 'gemini-3.8-flash',
         usage: { promptTokens: 30000, cachedTokens: 0, uncachedTokens: 30000 },
         cost: { wastedUsd: 0.02 },
-        attribution: { reasons: ['TOOLS_CHANGED'], hints: ['tools dropped'] },
+        fingerprint: { payloadBytes: 12 * 1024 * 1024, imageCount: 3 },
+        attribution: { reasons: ['TOOLS_CHANGED'], hints: ['tools dropped'], diff: { imageCountDelta: 2, payloadBytesDelta: 3 * 1024 * 1024 } },
       },
       snapshot: { stats: { totalWastedUsd: 0.025 } },
       stream: { id: 'stream-group', consecutiveMisses: 2 },
@@ -94,6 +95,8 @@ test('resolveQqTarget auto-discovers Aurabot ownerQQ and SnowLuma OneBot HTTP en
     const body = JSON.parse(sentRequests[0].init.body);
     assert.equal(body.user_id, 10000001);
     assert.ok(body.message[0].data.text.includes('TOOLS_CHANGED'));
+    assert.ok(body.message[0].data.text.includes('12.00 MiB'));
+    assert.ok(body.message[0].data.text.includes('图片 3张 (+2图 / +3.00 MiB)'));
 
     // Second alert on the SAME stream within cooldownSeconds should be suppressed
     const cooledDown = await notifier.maybeNotify({

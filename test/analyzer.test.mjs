@@ -5,6 +5,8 @@ import {
   CacheGuardEngine,
   applyGuardrails,
   buildAiHandoffPrompt,
+  formatBytesSize,
+  isCompactionSubrequest,
   resolveEffectiveMinCacheTokens,
 } from '../lib/analyzer.js';
 
@@ -253,4 +255,124 @@ test('mid-turn diff snippet pinpoints exact change offset past 80 chars, adapts 
   engine.clearHistory();
   assert.equal(engine.dshEvents.length, 0);
   assert.equal(engine.history.length, 0);
+});
+
+test('SYSTEM_INSTRUCTION_CHANGED captures lightweight ~40-char divergence snippet and isCompactionSubrequest distinguishes summarizer vs checkpoint', () => {
+  const engine = new CacheGuardEngine(normalizeConfig(DEFAULT_CONFIG));
+  const sysHead = 'You are Aurabot companion persona with rich memories and workspace guidelines. '.repeat(3); // >220 chars
+  const removedBlock = '[DELETED_RULE: never skip daily memory reflection!!] ';
+  const sysTail = 'Always keep responses warm and concise.';
+  const c1 = [
+    { role: 'user', parts: [{ text: 'seed 0' }] },
+    { role: 'user', parts: [{ text: 'turn 1' }] },
+  ];
+  runTurn(engine, makeBody({ sys: `${sysHead}${removedBlock}${sysTail}`, contents: c1 }), {
+    promptTokenCount: 10000,
+    cachedContentTokenCount: 0,
+    candidatesTokenCount: 30,
+  });
+
+  const c2 = [...c1, { role: 'model', parts: [{ text: 'hi' }] }, { role: 'user', parts: [{ text: 'turn 2' }] }];
+  const sysMiss = runTurn(engine, makeBody({ sys: `${sysHead}${sysTail}`, contents: c2 }), {
+    promptTokenCount: 10100,
+    cachedContentTokenCount: 0,
+    candidatesTokenCount: 25,
+  });
+  assert.equal(sysMiss.record.classification, 'MISS');
+  const sDiff = sysMiss.record.attribution.diff.systemDiffDetail;
+  assert.ok(sDiff, 'expected systemDiffDetail to be populated');
+  assert.equal(sDiff.structureOrWhitespaceOnly, false);
+  assert.ok(sDiff.diffOffset >= 200, `expected diffOffset >= 200, got ${sDiff.diffOffset}`);
+  assert.ok(sDiff.prevSnippet.includes('DELETED_RULE'), `expected prevSnippet to include deleted block: ${sDiff.prevSnippet}`);
+  assert.ok(sDiff.currSnippet.includes('Always keep responses'), `expected currSnippet to include post-split tail: ${sDiff.currSnippet}`);
+  assert.ok(sysMiss.record.aiHandoffPrompt.includes('systemInstruction` 首处分叉'));
+  assert.ok(sysMiss.record.aiHandoffPrompt.includes('变化前片段'));
+
+  // Compaction helper contract: must match engine instruction, never match checkpoint preamble
+  assert.equal(
+    isCompactionSubrequest({
+      contents: [
+        { role: 'user', parts: [{ text: 'old turn' }] },
+        { role: 'user', parts: [{ text: 'You are now acting as a compaction engine. Summarize cleanly.' }] },
+      ],
+    }).skip,
+    true,
+  );
+  assert.equal(
+    isCompactionSubrequest({
+      contents: [
+        { role: 'user', parts: [{ text: 'This is an automatically generated checkpoint of the preceding conversation.' }] },
+        { role: 'user', parts: [{ text: 'new normal chat message' }] },
+      ],
+    }).skip,
+    false,
+  );
+});
+
+test('multimodal payloadBytes & imageCount metrics flag 20 MiB image kicks, upstream large-payload eviction, and session-scoped compaction failures', () => {
+  const engine = new CacheGuardEngine(normalizeConfig(DEFAULT_CONFIG));
+  assert.equal(formatBytesSize(1536), '1.5 KiB');
+  assert.equal(formatBytesSize(18 * 1024 * 1024), '18.00 MiB');
+
+  const imgPart = { inlineData: { mimeType: 'image/png', data: 'QUJDREVGRw==' } };
+  const audioPart = { inlineData: { mimeType: 'audio/ogg', data: 'T2dnUw==' } }; // voice must NOT count as image
+  const c1 = [
+    { role: 'user', parts: [{ text: 'seed 0' }, imgPart, audioPart] },
+    { role: 'user', parts: [{ text: 'turn 1' }] },
+  ];
+  const runWithBytes = (body, usage, payloadBytes, dshSessionId = 'sess-A') => {
+    const pending = engine.beginRequest(body, {
+      model: 'gemini-3.8-flash',
+      host: 'generativelanguage.googleapis.com',
+      effectiveUrl: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:streamGenerateContent?alt=sse',
+      unwrappedRelay: false,
+      appliedGuardrails: [],
+      dshSessionId,
+      payloadBytes,
+    });
+    return engine.completeRequest(pending, { status: 200, usageMetadata: usage, modelVersion: 'gemini-3.8-flash' });
+  };
+
+  // Turn 1: 1 image, 6 MiB
+  const t1 = runWithBytes(makeBody({ contents: c1 }), { promptTokenCount: 15000, cachedContentTokenCount: 0, candidatesTokenCount: 20 }, 6 * 1024 * 1024);
+  assert.equal(t1.record.fingerprint.imageCount, 1);
+  assert.equal(t1.record.fingerprint.payloadBytes, 6 * 1024 * 1024);
+
+  // Turn 2: +2 images => 3 images, 12 MiB HIT
+  const c2 = [...c1, { role: 'model', parts: [{ text: 'nice pic' }] }, { role: 'user', parts: [{ text: 'more pics' }, imgPart, imgPart] }];
+  const t2 = runWithBytes(makeBody({ contents: c2 }), { promptTokenCount: 18000, cachedContentTokenCount: 14500, candidatesTokenCount: 20 }, 12 * 1024 * 1024);
+  assert.equal(t2.record.fingerprint.imageCount, 3);
+
+  // Turn 3: +3 images => 6 images, 18.5 MiB exactPrefixPreserved MISS -> multimodal large-payload hint
+  const c3 = [...c2, { role: 'model', parts: [{ text: 'seen' }] }, { role: 'user', parts: [{ text: 'burst' }, imgPart, imgPart, imgPart] }];
+  const t3 = runWithBytes(makeBody({ contents: c3 }), { promptTokenCount: 22000, cachedContentTokenCount: 0, candidatesTokenCount: 20 }, Math.round(18.5 * 1024 * 1024));
+  assert.equal(t3.record.classification, 'MISS');
+  assert.ok(t3.record.aiHandoffPrompt.includes('18.50 MiB'));
+  assert.ok(t3.record.aiHandoffPrompt.includes('图片 `6` 张 (本轮 +3 张'));
+  assert.ok(t3.record.attribution.hints.some((h) => h.includes('换机调度')));
+
+  // Session-scoped compaction/end failure on sess-B must NOT pollute sess-A, while sess-A failure appears in hints
+  engine.recordDshEvent({ type: 'compaction/end', data: { error: { message: 'other session failed' } } }, 'sess-B');
+  engine.recordDshEvent({ type: 'compaction/end', data: { error: { message: 'token budget overflow in summary' } } }, 'sess-A');
+
+  // Turn 4: previous image stripped -> -2 images from 18.5 MiB turn => 20 MiB image kick hint + compaction/end error correlation
+  const c4 = [
+    { role: 'user', parts: [{ text: 'seed 0' }] }, // image stripped
+    c1[1],
+    c2[2],
+    { role: 'user', parts: [{ text: 'more pics' }, imgPart] }, // 1 image stripped
+    c3[4],
+    c3[5],
+    { role: 'model', parts: [{ text: 'ok' }] },
+    { role: 'user', parts: [{ text: 'next' }] },
+  ];
+  const t4 = runWithBytes(makeBody({ contents: c4 }), { promptTokenCount: 19000, cachedContentTokenCount: 0, candidatesTokenCount: 20 }, 13 * 1024 * 1024);
+  const hintsJoined = t4.record.attribution.hints.join('\n');
+  assert.ok(hintsJoined.includes('20 MiB 踢图'), `expected 20 MiB hint in:\n${hintsJoined}`);
+  assert.ok(hintsJoined.includes('token budget overflow in summary'), `expected sess-A compaction error in:\n${hintsJoined}`);
+  assert.ok(!hintsJoined.includes('other session failed'), 'sess-B event leaked into sess-A');
+
+  // Subsequent successful compaction/end clears remembered failure
+  engine.recordDshEvent({ type: 'compaction/end', data: {} }, 'sess-A');
+  assert.equal(engine._getRecentCompactionFailure('sess-A', Date.now()), null);
 });

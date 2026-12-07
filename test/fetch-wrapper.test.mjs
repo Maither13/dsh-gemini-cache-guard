@@ -213,13 +213,14 @@ test('apply(ctx) registers fetch, persists alerts.jsonl on MISS, exposes webServ
   }
 });
 
-test('apply() warns cleanly when loaded outside dsh-gemini-parameter geminiSafetyFetch', async () => {
+test('apply() detects geminiSafetyFetch quietly via info log without noisy order warnings', async () => {
   const prevHome = process.env.DSH_HOME;
   const prevFetch = globalThis.fetch;
   const tempHome = await mkdtemp(join(tmpdir(), 'dsh-gcg-param-order-'));
   process.env.DSH_HOME = tempHome;
 
   const warnings = [];
+  const infos = [];
   function geminiSafetyFetch() {
     return Promise.resolve(new Response('{}', { status: 200 }));
   }
@@ -227,7 +228,7 @@ test('apply() warns cleanly when loaded outside dsh-gemini-parameter geminiSafet
 
   let snapHandler = null;
   const mockCtx = {
-    logger: { info: () => {}, warn: (m) => warnings.push(m), error: () => {} },
+    logger: { info: (m) => infos.push(m), warn: (m) => warnings.push(m), error: () => {} },
     effect: (fn) => fn(),
     inject: (deps, cb) => {
       if (deps.includes('webServer')) {
@@ -247,11 +248,146 @@ test('apply() warns cleanly when loaded outside dsh-gemini-parameter geminiSafet
 
   try {
     const dispose = apply(mockCtx, { log: false, qqAlert: { enabled: false } });
-    assert.ok(warnings.some((w) => w.includes('dsh-gemini-parameter')));
+    assert.equal(warnings.length, 0);
+    assert.ok(infos.some((m) => m.includes('dsh-gemini-parameter') && m.includes('geminiSafetyFetch')));
     let snapJson = '';
     await snapHandler({ method: 'GET', headers: {} }, { writeHead: () => {}, end: (b) => { snapJson = b; } });
-    assert.equal(JSON.parse(snapJson).snapshot.diagnostics.parameterOrderWarning, true);
+    const diag = JSON.parse(snapJson).snapshot.diagnostics;
+    assert.equal(diag.parameterWrapperDetected, true);
+    assert.equal(diag.parameterOrderWarning, undefined);
     dispose();
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevHome === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = prevHome;
+    await rm(tempHome, { recursive: true, force: true });
+  }
+});
+
+test('apply() bypasses compaction summarization sub-requests cleanly while still monitoring checkpoint chat turns and logging compaction/end errors', async () => {
+  const prevHome = process.env.DSH_HOME;
+  const prevFetch = globalThis.fetch;
+  const tempHome = await mkdtemp(join(tmpdir(), 'dsh-gcg-compaction-'));
+  process.env.DSH_HOME = tempHome;
+
+  let callIdx = 0;
+  const mockOrigFetch = async (_url, _init) => {
+    callIdx += 1;
+    // Call 1 cold start (10k), Call 2 HIT (9.8k), Call 3 compaction subrequest (0), Call 4 checkpoint post-compaction chat (0 -> MISS)
+    const cached = callIdx === 2 ? 9800 : 0;
+    const prompt = callIdx === 4 ? 15000 : 10500;
+    return new Response(
+      JSON.stringify({
+        modelVersion: 'gemini-3.8-flash',
+        usageMetadata: { promptTokenCount: prompt, cachedContentTokenCount: cached, candidatesTokenCount: 20 },
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  };
+  globalThis.fetch = mockOrigFetch;
+
+  const logs = [];
+  const routes = new Map();
+  const disposers = [];
+  let sessionHandler = null;
+  const activeSession = { id: 'session-main-1' };
+
+  const mockCtx = {
+    logger: {
+      info: (m) => logs.push(['info', m]),
+      warn: (m) => logs.push(['warn', m]),
+      error: (m) => logs.push(['error', m]),
+    },
+    effect: (fn) => {
+      const cleanup = fn();
+      if (typeof cleanup === 'function') disposers.push(cleanup);
+    },
+    on: (ev, cb) => {
+      if (ev === 'session/event') sessionHandler = cb;
+      return () => { sessionHandler = null; };
+    },
+    get: (name) => (name === 'agents' ? { currentInitiator: () => ({ session: activeSession }) } : undefined),
+    inject: (deps, cb) => {
+      if (deps.includes('webServer')) {
+        const off = cb({
+          connection: { requestRejection: () => undefined },
+          webServer: {
+            register: (spec) => {
+              routes.set(spec.path, spec.handler);
+              return () => routes.delete(spec.path);
+            },
+          },
+        });
+        disposers.push(off);
+      }
+      return { dispose: () => {} };
+    },
+  };
+
+  try {
+    const dispose = apply(mockCtx, { log: true, qqAlert: { enabled: false } });
+    const endpoint = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent';
+    const sys = { parts: [{ text: 'Main Persona '.repeat(100) }] };
+    const tools = [{ functionDeclarations: [{ name: 'qq_say' }] }];
+    const mainGenCfg = { temperature: 0.7, maxOutputTokens: 65536 };
+
+    const c1 = [{ role: 'user', parts: [{ text: 'hello 1' }] }];
+    await globalThis.fetch(endpoint, { method: 'POST', body: JSON.stringify({ systemInstruction: sys, tools, generationConfig: mainGenCfg, contents: c1 }) });
+
+    const c2 = [...c1, { role: 'model', parts: [{ text: 'hi' }] }, { role: 'user', parts: [{ text: 'hello 2' }] }];
+    await globalThis.fetch(endpoint, { method: 'POST', body: JSON.stringify({ systemInstruction: sys, tools, generationConfig: mainGenCfg, contents: c2 }) });
+
+    // Start compaction window & issue internal compaction summarizer sub-request
+    sessionHandler?.(activeSession, { type: 'compaction/start', data: { compactionId: 'cmp_1', turn: 2 } });
+    await globalThis.fetch(endpoint, {
+      method: 'POST',
+      body: JSON.stringify({
+        systemInstruction: sys,
+        generationConfig: { temperature: 0.2, maxOutputTokens: 2048 },
+        contents: [
+          ...c2,
+          { role: 'user', parts: [{ text: 'You are now acting as a compaction engine. Summarize concisely.' }] },
+        ],
+      }),
+    });
+    sessionHandler?.(activeSession, {
+      type: 'compaction/end',
+      data: { compactionId: 'cmp_1', turn: 2, error: { message: 'upstream 503 during summarization' } },
+    });
+
+    await new Promise((r) => setTimeout(r, 40));
+
+    // Must not have triggered any MISS or GENERATION_CONFIG_CHANGED from the compaction sub-request!
+    assert.equal(logs.some(([lvl]) => lvl === 'error'), false);
+
+    // Next real user chat turn carries DSH CHECKPOINT_PREAMBLE and MUST still be monitored
+    const cPostCompaction = [
+      { role: 'user', parts: [{ text: 'This is an automatically generated checkpoint summarizing earlier context.' }] },
+      { role: 'user', parts: [{ text: 'real follow-up after compaction' }] },
+    ];
+    await globalThis.fetch(endpoint, {
+      method: 'POST',
+      body: JSON.stringify({ systemInstruction: sys, tools, generationConfig: mainGenCfg, contents: cPostCompaction }),
+    });
+
+    await new Promise((r) => setTimeout(r, 80));
+
+    let resBody = '';
+    await routes.get('/dsh-gemini-cache-guard/snapshot')(
+      { method: 'GET', headers: {} },
+      { writeHead: () => {}, end: (b) => { resBody = b; } },
+    );
+    const snap = JSON.parse(resBody).snapshot;
+    assert.equal(snap.stats.compactionFiltered, 1);
+    assert.equal(snap.stats.matchedRequests, 3);
+    assert.equal(snap.stats.misses, 1);
+    const latestMiss = snap.latestEligible;
+    assert.ok(latestMiss.attribution.reasons.includes('HISTORY_REWRITTEN'));
+    assert.ok(!latestMiss.attribution.reasons.includes('GENERATION_CONFIG_CHANGED'));
+    assert.ok(latestMiss.aiHandoffPrompt.includes('upstream 503 during summarization'));
+
+    dispose();
+    for (const d of disposers.reverse()) d?.();
   } finally {
     globalThis.fetch = prevFetch;
     if (prevHome === undefined) delete process.env.DSH_HOME;
