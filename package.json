@@ -1,7 +1,7 @@
 {
   "name": "dsh-gemini-cache-guard",
-  "version": "0.2.0",
-  "description": "Real-time Gemini implicit prompt-cache monitor, miss/fragmentation root-cause attribution, zero-token direct QQ alert & optional circuit breaker, and 1-click AI handoff report for DeepSeek Harness (DSH) + Aurabot.",
+  "version": "0.2.1",
+  "description": "Real-time Gemini implicit prompt-cache monitor, compaction-aware miss/fragmentation attribution (system diff & multimodal payload telemetry), zero-token direct QQ alert & optional circuit breaker, and 1-click AI handoff report for DeepSeek Harness (DSH) + Aurabot.",
   "keywords": [
     "dsh",
     "dsh-plugin",

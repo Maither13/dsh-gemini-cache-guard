@@ -89,6 +89,19 @@ dsh plugin --profile web add file:<你的本地仓库路径>
 
 ---
 
+## 更新日志（v0.2.1）
+
+- **过滤内部压缩摘要子请求**：通过按会话追踪 `compaction/start`～`compaction/end` 窗口与 `compaction engine` 指令精确旁路内部摘要请求（同时保留正常压缩后 `checkpoint` 对话的监控），避免压缩后误报 `HISTORY_REWRITTEN` 与 `GENERATION_CONFIG_CHANGED`。
+- **关联压缩报错与高水位提示**：按 `sessionId` 记录 `compaction/end` 失败回滚与 `compaction/prune` 信息（失败记录 15 分钟有效并在压缩成功、会话重置或 `contents` 显著缩减时自动清除）；在 `promptTokens >= 150,000` 触发 `UPSTREAM_EVICTED_OR_RELAY_MISMATCH` 时主动提示检查 `compaction`。
+- **系统提示词首处分叉 Diff**：`SYSTEM_INSTRUCTION_CHANGED` 报告新增分叉偏移位置与前后约 40 字符片段（超 `65,536` 字符截断窗口时给出明确截断说明）。
+- **多模态请求体与图片数量指标**：报告、面板与 QQ 告警同步统计请求体体积（`MiB`/`KiB`）和 `contents` 图片张数及本轮增减，辅助识别 20 MiB 踢图及 `>= 15 MiB` 大负载上游换机。
+- **消除 `dsh-gemini-parameter` 误导警告**：移除无意义的 `bundles` 排序告警横幅与 `warn` 日志，仅保留安静的 `info` 检测记录。
+- **界面主题与重启清零**：适配 DSH 亮/暗色主题变量、桌面端右上角弹窗下移避让标题栏，并改为每次重启 DSH 自动清零本轮累计统计。
+
+完整版本历史见 [CHANGELOG.md](CHANGELOG.md)。
+
+---
+
 ## 本地测试
 
 零外部运行时依赖，直接用 Node 内置测试运行器：

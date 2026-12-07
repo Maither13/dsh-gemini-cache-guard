@@ -61,6 +61,15 @@ Then restart `dsh web` so the new bundle mounts cleanly.
 
 See [docs/ATTRIBUTION.md](docs/ATTRIBUTION.md) for detailed explanations of all codes (`SYSTEM_INSTRUCTION_CHANGED`, `TOOLS_CHANGED`, `HISTORY_REWRITTEN`, `GENERATION_CONFIG_CHANGED`, `UPSTREAM_EVICTED_OR_RELAY_MISMATCH`, `NO_USAGE_METADATA`).
 
+## What's New in 0.2.1
+
+- **Compaction Sub-Request Filtering & Failure Correlation**: Skips internal `compaction/start`..`compaction/end` / `compaction engine` summarization calls while continuing to monitor post-compaction `checkpoint` turns; correlates session-scoped `compaction/end` errors and flags `>= 150k` token `UPSTREAM_EVICTED_OR_RELAY_MISMATCH` misses for compaction checks.
+- **Lightweight `systemInstruction` Diffs**: Captures ~40-character divergence snippets around the first change offset (with explicit `65,536`-char truncation-cap handling).
+- **Multimodal Payload & Image Telemetry**: Reports request payload size (`MiB`/`KiB`), `image/*` part count, and turn deltas in AI reports, UI views, and QQ alerts (with `>= 15 MiB` large-payload / 20 MiB image-kick hints).
+- **Cleaner Parameter Coexistence & UI Polish**: Removed false-alarm `dsh-gemini-parameter` `bundles` order warnings/banners, adapted overlay cards to DSH light/dark theme tokens, offset Desktop toast banners below the window titlebar, and reset cumulative counters on each DSH restart.
+
+See [CHANGELOG.md](CHANGELOG.md) for the full release history.
+
 ## Development & Tests
 
 Zero runtime dependencies; tests run natively on Node.js (`>= 20` / `24`):

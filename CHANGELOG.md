@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.1 (2026-12-07)
+
+- **Compaction Sub-Request Filtering**: Bypassed internal DSH compaction summarization sub-requests (`compaction/start`..`compaction/end` per-session window & `You are now acting as a compaction engine` marker) while continuing to monitor normal post-compaction `checkpoint` chat turns, eliminating false `HISTORY_REWRITTEN` / `GENERATION_CONFIG_CHANGED` alerts after compaction.
+- **Compaction Failure & High-Token Correlation**: Scoped `session/event` tracking by `sessionId`, parsed `compaction/end` failure errors (15-minute TTL, auto-cleared on recovery, `system/message` reset, or significant `contents` shrinkage) and `compaction/prune` (`shadowedTokenCount`), and added a compaction check hint when `UPSTREAM_EVICTED_OR_RELAY_MISMATCH` hits at `>= 150,000` prompt tokens.
+- **`SYSTEM_INSTRUCTION_CHANGED` Diff Snippets**: Added ~40-character surrounding snippets around the first divergence offset (plus a `65,536`-character truncation-cap note for oversized prompts) in attribution diffs and AI handoff reports.
+- **Multimodal Payload & Image Telemetry**: Tracked total request size (`MiB` / `KiB`) and `contents` `image/*` count + turn deltas across AI reports, overlay UI, QQ alerts (`>= 1 MiB` or multimodal), and attribution hints (`>= 15 MiB` large-payload / 20 MiB image-kick hints).
+- **`dsh-gemini-parameter` Warning Cleanup**: Removed the noisy startup `warn`, amber UI banners, and misleading `dsh.profile.bundles` ordering advice (DSH loads sibling bundles concurrently; default constant injection does not break prefix stability), retaining quiet `info` detection (`parameterWrapperDetected`).
+- **UI & Restart Reset**: Adapted overlay/cards to DSH light & dark theme tokens, offset the Desktop miss toast below the topbar controls, and reset cumulative session counters (`hits`, `misses`, `totalWastedUsd`, etc.) cleanly on each DSH restart.
+
 ## 0.2.0 (2026-11-30)
 
 - Added zero-token direct QQ alerts (`qqAlert`) via SnowLuma / OneBot v11 HTTP `/send_private_msg` (auto-discovers owner QQ & SnowLuma config from `$DSH_HOME/plugins-data/aurabot/config.json`, completely bypasses Aurabot chat logs and AI memory).
