@@ -113,5 +113,11 @@ test('client bundle registers via __ModuleLoader__, exposes zh/en parity, and re
   ingestPayload({ snapshot: { latestAlert: firstAlert } }, { fromStream: true });
   assert.equal(store.toastNotice.callSeq, 3);
 
+  // Verify toast & modal CSS avoid undefined DSH theme tokens and clear Desktop window caption bar
+  assert.ok(!code.includes('--dsw-alias-bg-elevated'));
+  assert.ok(code.includes('--dsw-alias-bg-base'));
+  assert.ok(code.includes('--dsh-frame-overlay-top'));
+  assert.ok(code.includes('data-ds-dark-theme'));
+
   cleanup();
 });
