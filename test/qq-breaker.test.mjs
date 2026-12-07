@@ -245,16 +245,22 @@ test('circuitBreaker trips on consecutive high-token misses, blocks next request
   }
 });
 
-test('apply() persists cumulative stats across restarts and reset-breaker supports targeted streamId', async () => {
+test('apply() resets cumulative stats to 0 across restarts even if stale stats.json exists', async () => {
   const prevHome = process.env.DSH_HOME;
   const prevFetch = globalThis.fetch;
-  const tempHome = await mkdtemp(join(tmpdir(), 'dsh-gcg-persist-'));
+  const tempHome = await mkdtemp(join(tmpdir(), 'dsh-gcg-reset-'));
   process.env.DSH_HOME = tempHome;
 
-  globalThis.fetch = async () => new Response(JSON.stringify({
-    modelVersion: 'gemini-3.8-flash',
-    usageMetadata: { promptTokenCount: 28000, cachedContentTokenCount: 25000, candidatesTokenCount: 20 },
-  }), { status: 200, headers: { 'content-type': 'application/json' } });
+  let callNum = 0;
+  globalThis.fetch = async () => {
+    callNum += 1;
+    // Call 1 = cold start 28k, Call 2 = hit 26k (~2k rolling tail), Call 3 = MISS 0 cached -> wasted > 0
+    const cached = callNum === 2 ? 26000 : 0;
+    return new Response(JSON.stringify({
+      modelVersion: 'gemini-3.8-flash',
+      usageMetadata: { promptTokenCount: 28000, cachedContentTokenCount: cached, candidatesTokenCount: 20 },
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
 
   let snapHandler = null;
   const makeCtx = () => ({
@@ -277,21 +283,43 @@ test('apply() persists cumulative stats across restarts and reset-breaker suppor
   });
 
   try {
+    const dataDir = join(tempHome, 'plugins-data', 'dsh-gemini-cache-guard');
+    await mkdir(dataDir, { recursive: true });
+    await writeFile(join(dataDir, 'stats.json'), JSON.stringify({ hits: 99, totalWastedUsd: 12.34 }));
+
     const dispose1 = apply(makeCtx(), { log: false, qqAlert: { enabled: false } });
-    await globalThis.fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent', {
-      method: 'POST',
-      body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'turn 1' }] }] }),
-    });
-    await new Promise((r) => setTimeout(r, 80));
+    const postTurn = async (contents) => {
+      const res = await globalThis.fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent', {
+        method: 'POST',
+        body: JSON.stringify({ contents }),
+      });
+      await res.text();
+      await new Promise((r) => setTimeout(r, 15));
+    };
+    const c1 = [{ role: 'user', parts: [{ text: 'turn 1' }] }];
+    const c2 = [...c1, { role: 'model', parts: [{ text: 'ok1' }] }, { role: 'user', parts: [{ text: 'turn 2' }] }];
+    const c3 = [...c2, { role: 'model', parts: [{ text: 'ok2' }] }, { role: 'user', parts: [{ text: 'turn 3' }] }];
+    await postTurn(c1);
+    await postTurn(c2);
+    await postTurn(c3);
+
+    let snap1 = '';
+    await snapHandler({ method: 'GET', headers: {} }, { writeHead: () => {}, end: (b) => { snap1 = b; } });
+    const s1 = JSON.parse(snap1).snapshot.stats;
+    assert.equal(s1.hits, 1);
+    assert.equal(s1.misses, 1);
+    assert.ok(s1.totalWastedUsd > 0);
     dispose1();
 
-    // Re-apply in fresh instance under same DSH_HOME -> stats.json must restore!
+    // Re-apply in fresh instance under same DSH_HOME -> stats reset cleanly to 0!
     const dispose2 = apply(makeCtx(), { log: false, qqAlert: { enabled: false } });
-    let snapJson = '';
-    await snapHandler({ method: 'GET', headers: {} }, { writeHead: () => {}, end: (b) => { snapJson = b; } });
-    const stats = JSON.parse(snapJson).snapshot.stats;
-    assert.equal(stats.hits, 1);
-    assert.equal(stats.totalCachedTokens, 25000);
+    let snap2 = '';
+    await snapHandler({ method: 'GET', headers: {} }, { writeHead: () => {}, end: (b) => { snap2 = b; } });
+    const s2 = JSON.parse(snap2).snapshot.stats;
+    assert.equal(s2.hits, 0);
+    assert.equal(s2.misses, 0);
+    assert.equal(s2.totalCachedTokens, 0);
+    assert.equal(s2.totalWastedUsd, 0);
     dispose2();
   } finally {
     globalThis.fetch = prevFetch;
