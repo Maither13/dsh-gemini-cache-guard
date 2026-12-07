@@ -376,3 +376,65 @@ test('multimodal payloadBytes & imageCount metrics flag 20 MiB image kicks, upst
   engine.recordDshEvent({ type: 'compaction/end', data: {} }, 'sess-A');
   assert.equal(engine._getRecentCompactionFailure('sess-A', Date.now()), null);
 });
+
+test('high-token >= 150k UPSTREAM_EVICTED hint, 15 MiB payload floor, failure clearing on shrinkage/reset/15m expiry, and >65k sys truncation notice', () => {
+  const engine = new CacheGuardEngine(normalizeConfig(DEFAULT_CONFIG));
+  const sysPrefix = 'A'.repeat(66_000);
+  const imgPart = { inlineData: { mimeType: 'image/png', data: 'QUJDREVGRw==' } };
+  const cBase = [
+    { role: 'user', parts: [{ text: 'seed 0' }, imgPart] },
+    { role: 'user', parts: [{ text: 'u1' }] },
+    { role: 'model', parts: [{ text: 'm1' }] },
+    { role: 'user', parts: [{ text: 'u2' }] },
+    { role: 'model', parts: [{ text: 'm2' }] },
+    { role: 'user', parts: [{ text: 'u3' }] },
+  ];
+  const runCustom = (body, usage, payloadBytes, sid = 'sess-hi') => {
+    const pending = engine.beginRequest(body, {
+      model: 'gemini-3.8-flash',
+      host: 'generativelanguage.googleapis.com',
+      effectiveUrl: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:streamGenerateContent?alt=sse',
+      dshSessionId: sid,
+      payloadBytes,
+    });
+    return engine.completeRequest(pending, { status: 200, usageMetadata: usage, modelVersion: 'gemini-3.8-flash' });
+  };
+
+  // Prime HIT at 12 MiB
+  runCustom(makeBody({ sys: `${sysPrefix} tail-one`, contents: cBase }), { promptTokenCount: 138000, cachedContentTokenCount: 130000, candidatesTokenCount: 20 }, 12 * 1024 * 1024);
+
+  // 138k tokens & 12.1 MiB (< 15 MiB, delta < 2 MiB, +0 images) => neither >=150k compaction hint nor >=15 MiB payload-swap hint
+  const cMid = [...cBase, { role: 'model', parts: [{ text: 'm3' }] }, { role: 'user', parts: [{ text: 'u4' }] }];
+  const midMiss = runCustom(makeBody({ sys: `${sysPrefix} tail-one`, contents: cMid }), { promptTokenCount: 138500, cachedContentTokenCount: 0, candidatesTokenCount: 20 }, 12 * 1024 * 1024 + 100_000);
+  const midHints = midMiss.record.attribution.hints.join('\n');
+  assert.ok(!midHints.includes('150k'), `should not warn <150k at 138k: ${midHints}`);
+  assert.ok(!midHints.includes('换机调度'), `should not trigger payload swap hint at 12.1 MiB: ${midHints}`);
+
+  // Prime HIT again, then 155k MISS @ 15.5 MiB => triggers BOTH >=150k compaction hint and >=15 MiB payload-swap hint
+  runCustom(makeBody({ sys: `${sysPrefix} tail-one`, contents: cMid }), { promptTokenCount: 152000, cachedContentTokenCount: 145000, candidatesTokenCount: 20 }, Math.round(15.2 * 1024 * 1024));
+  const cHigh = [...cMid, { role: 'model', parts: [{ text: 'm4' }] }, { role: 'user', parts: [{ text: 'u5' }] }];
+  const highMiss = runCustom(makeBody({ sys: `${sysPrefix} tail-one`, contents: cHigh }), { promptTokenCount: 155000, cachedContentTokenCount: 0, candidatesTokenCount: 20 }, Math.round(15.5 * 1024 * 1024));
+  const highHints = highMiss.record.attribution.hints.join('\n');
+  assert.ok(highHints.includes('150k') && highHints.includes('compaction'), `expected >=150k compaction hint: ${highHints}`);
+  assert.ok(highHints.includes('换机调度'), `expected >=15 MiB swap hint: ${highHints}`);
+
+  // System instruction diff beyond 65,536 chars prints truncation notice instead of misleading whitespace notice
+  const cNext = [...cHigh, { role: 'model', parts: [{ text: 'm5' }] }, { role: 'user', parts: [{ text: 'u6' }] }];
+  const truncMiss = runCustom(makeBody({ sys: `${sysPrefix} tail-two`, contents: cNext }), { promptTokenCount: 156000, cachedContentTokenCount: 0, candidatesTokenCount: 20 }, 16 * 1024 * 1024);
+  assert.equal(truncMiss.record.attribution.diff.systemDiffDetail.truncatedBeyondLimit, true);
+  assert.ok(truncMiss.record.aiHandoffPrompt.includes('65,536 字符截断窗口之后'));
+
+  // Compaction failure clears after 15m TTL, system/message reset, or >=4 turn shrinkage
+  engine.recordDshEvent({ type: 'compaction/end', data: { error: { message: 'err-a' } } }, 'sess-hi');
+  assert.ok(engine._getRecentCompactionFailure('sess-hi', Date.now()));
+  assert.equal(engine._getRecentCompactionFailure('sess-hi', Date.now() + 16 * 60_000), null);
+
+  engine.recordDshEvent({ type: 'compaction/end', data: { error: { message: 'err-b' } } }, 'sess-hi');
+  engine.recordDshEvent({ type: 'system/message', data: {} }, 'sess-hi');
+  assert.equal(engine._getRecentCompactionFailure('sess-hi', Date.now()), null);
+
+  engine.recordDshEvent({ type: 'compaction/end', data: { error: { message: 'err-c' } } }, 'sess-hi');
+  // Significant contents shrinkage (12 -> 3 turns) clears stale compaction failure automatically
+  runCustom(makeBody({ sys: `${sysPrefix} tail-two`, contents: cBase.slice(0, 3) }), { promptTokenCount: 65000, cachedContentTokenCount: 0, candidatesTokenCount: 20 }, 1024 * 1024);
+  assert.equal(engine._getRecentCompactionFailure('sess-hi', Date.now()), null);
+});
